@@ -3743,6 +3743,42 @@ Object.assign(A,{
  async kCancel(b){if(!await askModal('Zrušit sbírku? Všem podporovatelům se peníze vrátí.','Zrušit sbírku'))return;await saveX({camps:(NBX().camps||[]).map(c=>c.id===b.dataset.v?Object.assign({},c,{st:'cancel'}):c)});toast('Sbírka zrušena.');render(true)}
 });
 
+/* ===================== PLACENÍ KARTAMI (kasino, krypto, investice) + KARTY NA ÚČTU ===================== */
+document.head.insertAdjacentHTML('beforeend','<style>#nb .wstrip{display:flex;gap:12px;overflow-x:auto;padding-bottom:6px;scroll-snap-type:x mandatory}#nb .wstrip .wc{flex:0 0 230px;scroll-snap-align:start;padding:14px}#nb .wstrip .wc .wb{font-size:19px}#nb .wstrip .wadd{flex:0 0 120px;border:2px dashed var(--line);border-radius:18px;display:grid;place-items:center;color:var(--mute);font-weight:800;cursor:pointer;aspect-ratio:auto}#nb .wuse{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:12px 16px!important}#nb .wuse b{font-size:15px}</style>');
+/* která karta platí v jaké části banky */
+const WUSE={kasino:['kasino','Kasino karta','🎰','Kasino kartou'],krypto:['krypto','Krypto karta','🪙','Krypto kartou'],burza:['invest','Investiční karta','📈','Investiční kartou'],nemovitosti:['invest','Investiční karta','📈','Investiční kartou']};
+const WACT={cxbuy:'kasino',cxsell:'kasino',kBuy:'krypto',kSell:'krypto',hkBuy:'krypto',hkSell:'krypto',buy:'invest',sell:'invest',fsBuy:'invest',fsSell:'invest',reBuy:'invest',reBuyFrom:'invest',reUpgrade:'invest',reBuild:'invest',morPay:'invest',reRentCollect:'invest'};
+const wUseOn=k=>!!wals()[k]&&!(NBX().walOff||{})[k];
+let CARD_CTX=null;
+/* během okna (formulář/potvrzení) karta neplatí – ať se omylem nestrhnou jiné automatické platby */
+{const fm=formModal;formModal=function(){var c=CARD_CTX;CARD_CTX=null;return fm.apply(this,arguments).finally(()=>{CARD_CTX=c})}}
+{const am=askModal;askModal=function(){var c=CARD_CTX;CARD_CTX=null;return am.apply(this,arguments).finally(()=>{CARD_CTX=c})}}
+/* transakce na vlastním účtu: místo zůstatku účtu se použije zůstatek karty */
+{const rt=runTransaction;runTransaction=function(db,cb){var k=CARD_CTX;if(!k||!uid)return rt(db,cb);var cn=(WCARDS.find(c=>c.k===k)||{}).n||'karta';
+ return rt(db,async tr=>{var own='accounts/'+uid,real=null,wb=0,wal={};var p={
+  get:async ref=>{var s=await tr.get(ref);if(ref.path!==own||!s.exists())return s;var d=s.data();real=d.bal||0;wal=(d.nbx||{}).wal||{};wb=(wal[k]||{}).bal||0;var dd=Object.assign({},d,{bal:wb});return {id:s.id,ref:s.ref,metadata:s.metadata,exists:()=>true,data:()=>dd,get:f=>dd[f]}},
+  update:(ref,data)=>{if(ref.path!==own||real===null||!data||!('bal' in data))return tr.update(ref,data);var nw=r2(data.bal);if(nw<0)throw Error('Na kartě '+cn+' není dost peněz.');var d2=Object.assign({},data,{bal:real});
+   if(d2.tx&&Array.isArray(d2.tx)&&d2.tx[0]&&typeof d2.tx[0]==='object'){var t0=Object.assign({},d2.tx[0]);['text','t','n'].forEach(f=>{if(typeof t0[f]==='string'&&!t0[f].includes(cn))t0[f]+=' · '+cn});d2.tx=[t0,...d2.tx.slice(1)]}
+   if(d2.nbx){var x=Object.assign({},d2.nbx),w=Object.assign({},x.wal||wal);w[k]=Object.assign({},w[k],{bal:nw});x.wal=w;d2.nbx=x}else d2['nbx.wal.'+k]=Object.assign({},wal[k],{bal:nw});
+   return tr.update(ref,d2)},
+  set:function(){return tr.set.apply(tr,arguments)},delete:function(){return tr.delete.apply(tr,arguments)}};return cb(p)})}}
+/* obalit akce: když má člověk kartu zapnutou, platí se z ní */
+let LAST_PROXY=null;{const px=proxy;proxy=function(){var p=px.apply(this,arguments);LAST_PROXY=p;return p}}
+Object.entries(WACT).forEach(([n,k])=>{var o=A[n];if(typeof o!=='function')return;A[n]=async function(){if(!wUseOn(k))return o.apply(this,arguments);CARD_CTX=k;LAST_PROXY=null;try{var r=await o.apply(this,arguments);if(LAST_PROXY)await LAST_PROXY;return r}finally{CARD_CTX=null;nbxLocal=null;setTimeout(()=>render(true),300)}}});
+/* pruh nahoře v kasinu, kryptu, burze a nemovitostech */
+function wUseBar(r){var u=WUSE[r];if(!u)return '';var k=u[0],has=!!wals()[k],on=wUseOn(k);
+ if(!has)return '<section class="glass box wuse"><span>'+u[2]+' Založ si <b>'+u[1]+'</b> a plať tady z ní – peníze budeš mít oddělené.</span><button class="gbtn sm" data-act="wPick" data-v="'+k+'">Založit</button></section>';
+ return '<section class="glass box wuse"><span>'+u[2]+' '+(on?'Platíš <b>'+u[3]+'</b> · na kartě <b>'+kc(wBal(k))+'</b>':'Platíš z <b>osobní karty</b> ('+u[1]+' je vypnutá)')+'</span><span style="display:flex;gap:8px">'+(on?'<button class="gbtn sm" data-act="wPick" data-v="'+k+'">Dobít kartu</button>':'')+'<button class="gbtn sm" data-act="wToggle" data-v="'+k+'">'+(on?'Platit osobní':'Platit '+u[3].toLowerCase())+'</button></span></section>'}
+['kasino','krypto','burza','nemovitosti'].forEach(r=>{var o=P[r];if(typeof o!=='function')return;P[r]=function(){var h=o.apply(this,arguments),b=wUseBar(r);if(!b||route()!==r)return h;var i=h.indexOf('<section');return i<0?h+b:h.slice(0,i)+b+h.slice(i)}});
+/* karty na úvodní stránce */
+{const pu=P.ucet;P.ucet=function(){var h=pu.apply(this,arguments);if(route()!=='ucet')return h;var act=WCARDS.filter(c=>wOn(c.k));
+ var strip='<section class="glass box"><div class="sec"><h3>Moje karty</h3><button class="gbtn sm" data-act="wGo" data-v="mojekarty">Všechny karty</button></div><div class="wstrip">'+act.map((c,i)=>'<div class="wc" data-act="wPick" data-v="'+c.k+'" style="background-image:'+wImg(c.k)+','+c.g+'"><div class="wt"><span>'+c.e+' '+c.n+'</span><span class="wchip"></span></div><div class="wb">'+kc(wBal(c.k))+'</div><div class="wt"><span class="wn">'+wNum(c.k,WCARDS.indexOf(c))+'</span></div></div>').join('')+(act.length<WCARDS.length?'<div class="wadd" data-act="wGo" data-v="mojekarty">＋ Další karta</div>':'')+'</div></section>';
+ var q=h.search(/<section class="glass[^"]*qbox/);if(q>=0)return h.slice(0,q)+strip+h.slice(q);var i=h.indexOf('</section>');return i<0?h+strip:h.slice(0,i+10)+strip+h.slice(i+10)}}
+Object.assign(A,{
+ wPick(b){st.wsel=b.dataset.v;go('mojekarty')},
+ async wToggle(b){var k=b.dataset.v,o=Object.assign({},NBX().walOff||{});if(o[k])delete o[k];else o[k]=true;await saveX({walOff:o});toast(o[k]?'Platíš z osobní karty.':'Platíš z karty '+(WCARDS.find(c=>c.k===k)||{}).n+'.');render(true)}
+});
+
 render(true);
 })();
 
